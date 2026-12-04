@@ -8,5 +8,8 @@
     }
   ],
   "mode": "python",
-  "code": "for i in range(wie_oft):\n    await mip.set_chest_led(255, 0, 0)\n    await asyncio.sleep(0.05)\n    await mip.set_chest_led(0, 0, 255)\n    await asyncio.sleep(0.05)"
+  "code": "for i in range(wie_oft):\n    await mip.set_chest_led(255, 0, 0)\n    await asyncio.sleep(0.05)\n    await mip.set_chest_led(0, 0, 255)\n    await asyncio.sleep(0.05)",
+  "capabilities": [
+    "chest_led"
+  ]
 }

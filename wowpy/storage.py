@@ -17,7 +17,7 @@ NAME_HINT = "letters, digits, spaces and dashes only"
 STEP_CALL = re.compile(r"^\s*await _step\(.*\)\s*$")
 
 # Fields save_block() owns; everything else in a stored block is carried over.
-MANAGED_KEYS = {"name", "colour", "params", "workspace", "mode", "code"}
+MANAGED_KEYS = {"name", "colour", "params", "workspace", "mode", "code", "capabilities"}
 
 
 class NameError_(ValueError):
@@ -95,6 +95,12 @@ class Store:
                 data["workspace"] = workspace
         else:
             data["workspace"] = definition.get("workspace", {})
+
+        # What this block needs from the robot, worked out from what it is made
+        # of, so the editor can grey it out on a robot that cannot do it
+        # (US-008). Written on every save, so it cannot drift from the block.
+        data["capabilities"] = list(codegen.capabilities_of(
+            data, [b for b in self.list_blocks() if b.get("name") != name]))
 
         # Keep any metadata this class does not manage (e.g. "shipped"), from
         # the definition passed in and from what is already on disk, so a round

@@ -200,6 +200,9 @@
 
   const BATTERY_WARN = 40;
   let catalogue = null, workspace = null, connected = false, dirty = false;
+  // null means "no robot connected": then nothing is marked unavailable,
+  // because not knowing is not the same as knowing it cannot.
+  let robotCaps = null, robotName = "Der Roboter", capLabels = {};
   let programName = null, highlighted = null, customBlocks = [], loading = false;
 
   // ------------------------------------------------------------ block defs
@@ -278,7 +281,8 @@
     for (const { label, category } of catalogue.toolbox) {
       const blocks = catalogue.blocks.filter(b => b.category === category);
       parts.push(`<category name="${label}" colour="${catalogue.colours[category]}">`);
-      for (const b of blocks) parts.push(`<block type="${b.type}"></block>`);
+      for (const b of blocks)
+        parts.push(`<block type="${b.type}"${missingFor(b.type).length ? ' disabled="true"' : ''}></block>`);
       if (STANDARD[category]) parts.push(STANDARD[category]);
       parts.push("</category>");
     }
@@ -292,7 +296,43 @@
   }
 
   function customToolboxXml() {
-    return customBlocks.map(d => `<block type="${d.name}">${paramShadow(d)}</block>`).join("");
+    return customBlocks.map(d =>
+      `<block type="${d.name}"${missingFor(d.name).length ? ' disabled="true"' : ''}>`
+      + `${paramShadow(d)}</block>`).join("");
+  }
+
+  // --------------------------------------------------------- capabilities
+  function capabilityOf(type) {
+    const spec = catalogue?.blocks.find(b => b.type === type);
+    if (spec) return spec.capability ? [spec.capability] : [];
+    const custom = customBlocks.find(d => d.name === type);
+    return custom ? (custom.capabilities || []) : [];
+  }
+
+  function missingFor(type) {
+    if (!robotCaps) return [];
+    return capabilityOf(type).filter(n => !robotCaps.has(n));
+  }
+
+  function markUnavailable() {
+    if (!workspace) return;
+    for (const block of workspace.getAllBlocks(false)) {
+      const gaps = missingFor(block.type);
+      block.setWarningText?.(gaps.length
+        ? `${robotName} kann das nicht: ${gaps.map(g => capLabels[g] || g).join(", ")}.`
+        : null);
+    }
+  }
+
+  async function loadCapabilities() {
+    try {
+      const data = await api("/api/capabilities", null, "GET");
+      capLabels = Object.fromEntries(data.all.map(c => [c.name, c.label]));
+      robotCaps = data.robot ? new Set(data.robot.capabilities.map(c => c.name)) : null;
+      robotName = data.robot?.name || "Der Roboter";
+    } catch (e) { robotCaps = null; }
+    markUnavailable();
+    if (workspace) workspace.updateToolbox(Blockly.utils.xml.textToDom(buildToolbox()));
   }
 
   // ----------------------------------------------------------------- code
@@ -305,6 +345,7 @@
         $("#code").textContent = code;
       } catch (e) { $("#code").textContent = "// " + e.message; }
       showOrphans();
+      markUnavailable();
     }, 120);
   }
   const save = () => Blockly.serialization.workspaces.save(workspace);
@@ -374,7 +415,9 @@
   }
 
   function setConnection(c) {
+    const was = connected;
     connected = c.state === "connected";
+    if (connected !== was) loadCapabilities();
     $("#run").disabled = !connected || $("#runstate").className === "running";
     $("#run").title = connected ? "" : "Connect to a MiP first";
     renderStatus();
@@ -787,6 +830,7 @@ salt: 0,
       trashcan: true, renderer: "zelos",
     });
     renderCustomList();
+    loadCapabilities();          // greys out what the connected robot cannot do
 
     // A new workspace starts with the hat, so a dragged command block has
     // somewhere obvious to go.

@@ -82,5 +82,9 @@
       ]
     }
   },
+  "capabilities": [
+    "head_leds",
+    "turn"
+  ],
   "shipped": true
 }

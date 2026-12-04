@@ -3,7 +3,7 @@
 A custom block may hold Python instead of a stack of blocks. That code runs in
 the server's event loop, so before it is ever saved it has to
 
-1. compile as the body of ``async def <block>(mip, ...)``, and
+1. compile as the body of ``async def <block>(robot, ...)``, and
 2. yield to the event loop inside every loop.
 
 Rule 2 is the important one: generated block code awaits on every iteration,
@@ -13,10 +13,17 @@ the status poll and every open page - until the process is killed.
 """
 
 import ast
+import re
 
 from .codegen import func_name, normalise_code
 
 EMPTY = "der Baustein braucht mindestens eine Zeile"
+MIP_DEPRECATED = (
+    "'mip' heißt jetzt 'robot'. Der alte Name funktioniert weiter, "
+    "verschwindet aber, sobald kein Baustein ihn mehr benutzt - "
+    "schreib am besten 'robot'."
+)
+MIP_USE = re.compile(r"\bmip\s*\.")
 LOOP_NEEDS_AWAIT = (
     "Schleife in Zeile {line} enthält kein await. "
     "Ohne await blockiert sie den Server und Stopp wirkt nicht mehr - "
@@ -67,7 +74,12 @@ def validate(code, params=()):
     if body == "pass" and not str(code or "").strip():
         raise CodeError(EMPTY)
 
-    names = ["mip"] + [func_name(p["name"] if isinstance(p, dict) else p) for p in params]
+    # Both robot names are in scope while checking: "robot" is the parameter the
+    # generator writes, "mip" the alias the runtime still injects, and a body
+    # using either has to compile.
+    names = ["robot", "mip"]
+    names += [n for n in (func_name(p["name"] if isinstance(p, dict) else p) for p in params)
+              if n not in names]
     header = f"async def _block({', '.join(names)}):\n"
     candidate = header + "\n".join("    " + line if line.strip() else line
                                    for line in body.split("\n"))
@@ -78,3 +90,12 @@ def validate(code, params=()):
         raise CodeError(f"Zeile {line}: {e.msg}") from None
     _check_loops(tree, line_offset=1)
     return body
+
+
+def warnings(code):
+    """Things worth telling the author about, which do not stop a save.
+
+    Keeping the old robot name working is the point of the alias; keeping
+    quiet about it would be how it never goes away.
+    """
+    return [MIP_DEPRECATED] if MIP_USE.search(str(code or "")) else []

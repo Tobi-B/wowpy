@@ -12,6 +12,7 @@ import asyncio
 from bleak import BleakClient, BleakScanner
 
 from . import protocol
+from .robot import Robot
 from .protocol import (  # noqa: F401  (re-exported for convenience)
     CMD_DRIVE_BACKWARD_TIME, CMD_DRIVE_CONTINUOUS, CMD_DRIVE_DISTANCE, CMD_DRIVE_FORWARD_TIME,
     CMD_FLASH_CHEST_LED, CMD_GET_STATUS, CMD_PLAY_SOUND, CMD_SET_CHEST_LED, CMD_SET_HEAD_LEDS,
@@ -30,8 +31,14 @@ HEAD_LED_BLINK_SLOW = 2
 HEAD_LED_BLINK_FAST = 3
 
 
-class MiP:
+class MiP(Robot):
     """A connection to a single MiP robot.
+
+    This is the MiP *driver*: the hardware behind :class:`wowpy.robot.Robot`.
+    Programs address it through the capabilities below, while the dashboard
+    can still reach every opcode in :mod:`wowpy.protocol` through
+    :meth:`execute` - the portable layer sits next to the device's own table,
+    it does not hide it.
 
     Use as an async context manager::
 
@@ -47,7 +54,18 @@ class MiP:
     when the link drops.
     """
 
-    def __init__(self, device, *, timeout=20.0, client=None):
+    kind = "MiP"
+
+    #: The MiP happens to provide every capability this project knows about;
+    #: a simpler robot will declare a subset, and the editor adapts.
+    capabilities = frozenset({
+        "drive", "drive_timed", "turn", "drive_distance",
+        "chest_led", "head_leds", "sound", "commands",
+        "battery", "orientation", "odometer", "distance", "gesture", "clap",
+    })
+
+    def __init__(self, device, *, timeout=20.0, client=None, name=None):
+        self.robot_name = name or getattr(device, "name", None) or "MiP"
         self._client = client or BleakClient(device, timeout=timeout, disconnected_callback=self._on_disconnect)
         self._responses = asyncio.Queue()
         self.on_notification = None
