@@ -114,10 +114,10 @@ def test_code_endpoint_matches_the_story_example(client):
                              next_=blk("mip_wait", "c", {"SECS": 1},
                                        next_=blk("mip_chest_led", "d", {"COLOUR": "#0000ff"})))))
     code = client.post("/api/blocks/code", json={"workspace": workspace}).json()["code"]
-    assert "async def main(mip):" in code
-    assert "await mip.set_chest_led(255, 0, 0)" in code
+    assert "async def main(robot):" in code
+    assert "await robot.set_chest_led(255, 0, 0)" in code
     assert "await asyncio.sleep(1)" in code
-    assert "await mip.set_chest_led(0, 0, 255)" in code
+    assert "await robot.set_chest_led(0, 0, 255)" in code
 
 
 # -- running ----------------------------------------------------------------
@@ -277,7 +277,7 @@ def test_save_and_load_a_program(client):
     workspace = ws(start(blk("mip_chest_led", "b", {"COLOUR": "#ff0000"})))
     r = client.post("/api/programs", json={"name": "red light", "workspace": workspace})
     assert r.status_code == 200
-    assert "await mip.set_chest_led(255, 0, 0)" in r.json()["code"]
+    assert "await robot.set_chest_led(255, 0, 0)" in r.json()["code"]
     assert client.get("/api/programs").json() == ["red light"]
     assert client.get("/api/programs/red light").json()["workspace"] == workspace
 
@@ -301,8 +301,8 @@ def test_custom_block_round_trip(client):
     assert "Warn and turn" in names
     use = blk("Warn and turn", "u", inputs={"ANGLE": {"block": blk("math_number", "n", {"NUM": 45})}})
     code = client.post("/api/blocks/code", json={"workspace": ws(start(use))}).json()["code"]
-    assert "async def warn_and_turn(mip, angle):" in code
-    assert "await warn_and_turn(mip, 45)" in code
+    assert "async def warn_and_turn(robot, angle):" in code
+    assert "await warn_and_turn(robot, 45)" in code
 
 
 def test_deleting_a_custom_block_in_use_is_refused(client):
@@ -323,30 +323,30 @@ def test_editing_a_custom_block_changes_every_use(client):
     client.post("/api/blocks/custom", json=definition)
     use = blk("Warn", "u1", next_=blk("Warn", "u2"))
     code = client.post("/api/blocks/code", json={"workspace": ws(start(use))}).json()["code"]
-    assert code.count("await mip.play_sound(3)") == 1
+    assert code.count("await robot.play_sound(3)") == 1
     definition["workspace"] = ws(blk("mip_play_sound", "w", {"INDEX": 7}))
     client.post("/api/blocks/custom", json=definition)
     code = client.post("/api/blocks/code", json={"workspace": ws(start(use))}).json()["code"]
-    assert "await mip.play_sound(7)" in code
-    assert "await mip.play_sound(3)" not in code
-    assert code.count("await warn(mip)") == 2
+    assert "await robot.play_sound(7)" in code
+    assert "await robot.play_sound(3)" not in code
+    assert code.count("await warn(robot)") == 2
 
 
 # -- Python blocks (US-005) -------------------------------------------------
 
 PY_BLOCK = {"name": "Suchlauf", "colour": 200, "mode": "python",
             "params": [{"name": "sekunden", "default": 5}],
-            "code": "await mip.drive(12, 8)\nawait mip.stop()"}
+            "code": "await robot.drive(12, 8)\nawait robot.stop()"}
 
 
 def test_check_accepts_valid_code(client):
-    r = client.post("/api/blocks/check", json={"code": "await mip.stop()", "params": []})
+    r = client.post("/api/blocks/check", json={"code": "await robot.stop()", "params": []})
     assert r.status_code == 200 and r.json()["ok"] is True
 
 
 @pytest.mark.parametrize("code, message", [
     ("while True:\n    pass", "kein await"),
-    ("await mip.stop(", "Zeile 1"),
+    ("await robot.stop(", "Zeile 1"),
     ("", "mindestens eine Zeile"),
 ])
 def test_check_refuses_bad_code(client, code, message):
@@ -386,7 +386,7 @@ def test_body_endpoint_seeds_a_conversion(client):
     data = r.json()
     assert data["mode"] == "blocks" and data["has_workspace"] is True
     assert "_step" not in data["code"]
-    assert "await mip.play_sound(8)" in data["code"]
+    assert "await robot.play_sound(8)" in data["code"]
 
 
 def test_body_endpoint_of_a_python_block_returns_its_code(client):
@@ -404,7 +404,7 @@ def test_converting_then_regenerating(client):
     before = client.get("/api/blocks/custom/Celebrate/body").json()["code"]
     definition = next(b for b in client.get("/api/blocks/custom").json() if b["name"] == "Celebrate")
     client.post("/api/blocks/custom", json={**definition, "mode": "python",
-                                            "code": "await mip.play_sound(20)"})
+                                            "code": "await robot.play_sound(20)"})
     converted = next(b for b in client.get("/api/blocks/custom").json() if b["name"] == "Celebrate")
     assert converted["mode"] == "python" and converted["workspace"]        # provenance kept
 
@@ -423,12 +423,12 @@ def test_regenerating_a_block_without_a_workspace_is_refused(client):
 
 def test_python_block_generates_and_runs(connected):
     connected.post("/api/blocks/custom", json={**PY_BLOCK, "create": True,
-                                               "code": "await mip.play_sound(4)"})
+                                               "code": "await robot.play_sound(4)"})
     workspace = ws(start(blk("Suchlauf", "u", inputs={
         "SEKUNDEN": {"block": blk("math_number", "n", {"NUM": 1})}})))
     code = connected.post("/api/blocks/code", json={"workspace": workspace}).json()["code"]
-    assert "async def suchlauf(mip, sekunden):" in code
-    assert "await suchlauf(mip, 1)" in code
+    assert "async def suchlauf(robot, sekunden):" in code
+    assert "await suchlauf(robot, 1)" in code
 
     before = len(writes(0x06))
     connected.post("/api/program/run", json={"workspace": workspace})
@@ -440,11 +440,11 @@ def test_a_python_block_may_call_another_blocks_function(connected):
     """Every defined block is emitted, so the invisible dependency resolves."""
     connected.post("/api/blocks/custom", json={
         "name": "Ruft Celebrate", "colour": 330, "mode": "python", "params": [],
-        "code": "await celebrate(mip)", "create": True})
+        "code": "await celebrate(robot)", "create": True})
     workspace = ws(start(blk("Ruft Celebrate", "u")))
     code = connected.post("/api/blocks/code", json={"workspace": workspace}).json()["code"]
-    assert "async def celebrate(mip):" in code          # never called from a block
-    assert "await celebrate(mip)" in code
+    assert "async def celebrate(robot):" in code          # never called from a block
+    assert "await celebrate(robot)" in code
 
     before = len(writes(0x06))
     connected.post("/api/program/run", json={"workspace": workspace})
@@ -455,9 +455,9 @@ def test_a_python_block_may_call_another_blocks_function(connected):
 
 def test_saving_a_program_writes_the_hand_written_body(client):
     client.post("/api/blocks/custom", json={**PY_BLOCK, "create": True,
-                                            "code": "await mip.play_sound(4)"})
+                                            "code": "await robot.play_sound(4)"})
     workspace = ws(start(blk("Suchlauf", "u", inputs={
         "SEKUNDEN": {"block": blk("math_number", "n", {"NUM": 1})}})))
     client.post("/api/programs", json={"name": "test", "workspace": workspace})
     text = (server.hub.store.programs / "test.py").read_text(encoding="utf-8")
-    assert "async def suchlauf(mip, sekunden):\n    await mip.play_sound(4)" in text
+    assert "async def suchlauf(robot, sekunden):\n    await robot.play_sound(4)" in text

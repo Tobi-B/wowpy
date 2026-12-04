@@ -20,7 +20,8 @@ from .. import protocol as p
 from ..mip import MiP
 from ..mock import MOCK_ADDRESS, MOCK_NAME, MockClient
 from ..program import Program, ProgramError
-from ..blockcode import CodeError, validate as validate_code
+from ..robot import CAPABILITIES, MissingCapability
+from ..blockcode import CodeError, validate as validate_code, warnings as code_warnings
 from ..storage import NAME_HINT, NameError_, NameTaken, Store
 
 STATIC = Path(__file__).parent / "static"
@@ -323,6 +324,13 @@ class Hub:
         mip = self.require()
         if self.program is not None and self.program.state == "running":
             raise HTTPException(409, "a program is already running")
+        # Refused here rather than halfway through: the robot has not moved
+        # yet, so nothing has to be undone (US-008).
+        try:
+            mip.require(codegen.declared_capabilities(code))
+        except MissingCapability as e:
+            self.log("error", "program", text=str(e))
+            raise HTTPException(422, str(e))
         program = Program(mip, on_state=self.push_program,
                           log=lambda text: self.log("error", "program", text=text))
         program.status = self.status          # share the polled values
@@ -497,6 +505,23 @@ class CodeCheckBody(BaseModel):
     params: list = []
 
 
+@app.get("/api/capabilities")
+async def capabilities():
+    """What the connected robot can do, and what every capability means.
+
+    The catalogue of capabilities is served even with nothing connected, so
+    the editor can describe a block's requirement before there is a robot.
+    """
+    robot = hub.mip
+    info = robot.info().as_dict() if robot is not None else None
+    return {
+        "robot": info,
+        "all": [{"name": c.name, "label": c.label, "methods": list(c.methods),
+                 "readings": list(c.readings), "description": c.description}
+                for c in CAPABILITIES.values()],
+    }
+
+
 @app.get("/api/blocks/catalogue")
 async def block_catalogue():
     """Block definitions plus the user's custom blocks."""
@@ -519,7 +544,10 @@ async def save_custom_block(body: BlockBody):
     data = body.model_dump()
     create = data.pop("create", False)
     try:
-        return hub.store.save_block(data, create=create)
+        saved = hub.store.save_block(data, create=create)
+        # The old robot name still works; saying so is how it eventually goes.
+        notes = code_warnings(data.get("code")) if data.get("mode") == "python" else []
+        return {**saved, "warnings": notes}
     except NameTaken as e:
         raise HTTPException(409, str(e))
     except CodeError as e:
@@ -532,7 +560,8 @@ async def save_custom_block(body: BlockBody):
 async def check_block_code(body: CodeCheckBody):
     """Validate a hand-written block body without saving it."""
     try:
-        return {"ok": True, "code": validate_code(body.code, body.params)}
+        return {"ok": True, "code": validate_code(body.code, body.params),
+                "warnings": code_warnings(body.code)}
     except CodeError as e:
         raise HTTPException(422, str(e))
 

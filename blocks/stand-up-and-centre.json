@@ -46,5 +46,10 @@
       ]
     }
   },
+  "capabilities": [
+    "chest_led",
+    "commands",
+    "head_leds"
+  ],
   "shipped": true
 }

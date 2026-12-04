@@ -47,5 +47,10 @@
       ]
     }
   },
+  "capabilities": [
+    "chest_led",
+    "sound",
+    "turn"
+  ],
   "shipped": true
 }

@@ -6,13 +6,15 @@ always matches ``programs/<name>.json``.
 
 Input is Blockly's JSON serialisation (``Blockly.serialization.workspaces.save``)
 plus the custom block definitions from ``blocks/``. Output is a module defining
-``async def main(mip)`` and/or event handlers registered on ``program``.
+``async def main(robot)`` and/or event handlers registered on ``program``.
 """
 
+import ast
 import re
 import textwrap
 
-from .blocks import BLOCKS_BY_TYPE
+from .blocks import BLOCKS_BY_TYPE, capability_of
+from .robot import CAPABILITY_BY_METHOD, CAPABILITY_BY_READING
 
 HEADER = '''"""Generated from {source} by wowpy - do not edit by hand."""
 
@@ -20,6 +22,29 @@ import asyncio
 '''
 
 INDENT = "    "
+
+#: ``robot.drive(...)``, ``mip.drive(...)`` or ``sensors.battery()`` in a
+#: hand-written body. Both robot names are accepted because ``mip`` stays a
+#: working alias for code written before US-008.
+CALL_RE = re.compile(r"\b(robot|mip|sensors)\.(\w+)")
+
+
+def capabilities_in_code(code):
+    """Capabilities a hand-written block body appears to need.
+
+    Read off the method and reading names it calls. This is a *reading* of the
+    code, not a proof: a body that reaches the robot some other way (through a
+    variable, say) is not seen here. It is still worth doing - it catches the
+    ordinary case, and the alternative is recording nothing at all for a
+    hand-written block.
+    """
+    found = set()
+    for who, attr in CALL_RE.findall(str(code or "")):
+        table = CAPABILITY_BY_READING if who == "sensors" else CAPABILITY_BY_METHOD
+        name = table.get(attr)
+        if name:
+            found.add(name)
+    return tuple(sorted(found))
 
 
 def _indent(text, level=1):
@@ -51,9 +76,17 @@ class Generator:
         self._emitting = set()      # cycle guard
         self._idents = {}           # block id -> unique identifier fragment
         self._fn_names = {}         # ("custom"|"proc", name) -> python identifier
-        self._reserved = {"main", "mip", "program", "sensors", "asyncio", "math", "random"}
+        self._reserved = {"main", "robot", "mip", "program", "sensors", "asyncio", "math", "random",
+                          "CAPABILITIES"}
         self._procs = {}            # procedure name -> definition block
         self._var_names = {}        # Blockly variable id -> its name
+        self._caps = set()          # capabilities the generated program needs
+
+    def _need(self, block_type):
+        """Record the capability ``block_type`` needs, if it needs one."""
+        name = capability_of(block_type)
+        if name:
+            self._caps.add(name)
 
     # -- values ------------------------------------------------------------
 
@@ -100,6 +133,7 @@ class Generator:
 
         spec = BLOCKS_BY_TYPE.get(t)
         if spec and spec.get("shape") == "value":
+            self._need(t)
             return self._render(spec["code"], block)
         return "None"
 
@@ -186,6 +220,7 @@ class Generator:
         spec = BLOCKS_BY_TYPE.get(t)
         if spec is None:
             return ""
+        self._need(t)
         return self._render(spec["code"], block)
 
     def _input_statements(self, inputs, name):
@@ -271,7 +306,7 @@ class Generator:
         state = block.get("extraState") or {}
         name = state.get("name", "")
         inputs = block.get("inputs", {})
-        args = ["mip"]
+        args = ["robot"]
         for i, _param in enumerate(state.get("params", [])):
             args.append(self._input_value(inputs, f"ARG{i}"))
         return f"await {self._function_name('proc', name)}({', '.join(args)})"
@@ -279,7 +314,7 @@ class Generator:
     def emit_procedure(self, block):
         """Generate the function for one 'to <name>' definition block."""
         name = block.get("fields", {}).get("NAME", "")
-        params = ["mip"] + [func_name(p) for p in self._proc_params(block)]
+        params = ["robot"] + [func_name(p) for p in self._proc_params(block)]
         body = self.statements((block.get("inputs", {}).get("STACK") or {}).get("block"))
         if block.get("type") == "procedures_defreturn":
             value = self._input_value(block.get("inputs", {}), "RETURN")
@@ -295,7 +330,7 @@ class Generator:
         if definition is None:
             return ""
         self.emit_custom(name)
-        args = ["mip"] + [self._input_value(block.get("inputs", {}), p["name"].upper())
+        args = ["robot"] + [self._input_value(block.get("inputs", {}), p["name"].upper())
                           for p in definition.get("params", [])]
         return f"await _step({block.get('id', '')!r})\nawait {self._function_name('custom', name)}({', '.join(args)})"
 
@@ -308,9 +343,13 @@ class Generator:
         if any(f"async def {fn}(" in e for e in self._emitted):
             return
         self._emitting.add(name)
-        params = ["mip"] + [func_name(p["name"]) for p in definition.get("params", [])]
+        params = ["robot"] + [func_name(p["name"]) for p in definition.get("params", [])]
         if definition.get("mode") == "python":
             body = normalise_code(definition.get("code"))
+            # A hand-written body has no blocks to read the capabilities off,
+            # so take what the block recorded when it was saved, and fall back
+            # to reading the code itself.
+            self._caps.update(definition.get("capabilities") or capabilities_in_code(body))
         else:
             body = self.statements(self._first_block(definition.get("workspace", {})))
         self._emitted.append(f"async def {fn}({', '.join(params)}):\n{_indent(body)}")
@@ -350,14 +389,49 @@ class Generator:
             (main_parts if t == "mip_on_start" else event_parts).append(code)
 
         chunks = [HEADER.format(source=source)]
+        # What the program needs from whatever robot runs it, so program.py can
+        # refuse before a single command is sent (US-008).
+        chunks.append("CAPABILITIES = %r" % (tuple(sorted(self._caps)),))
         chunks.extend(self._emitted)      # custom blocks, filled while rendering
         chunks.extend(proc_parts)
         chunks.extend(main_parts)
         chunks.extend(event_parts)
-        if len(chunks) == 1:
-            chunks.append("async def main(mip):\n    pass")
+        if len(chunks) == 2:
+            chunks.append("async def main(robot):\n    pass")
         return "\n\n".join(c.rstrip() for c in chunks) + "\n"
 
 
 def generate(workspace, custom_blocks=None, source="the block editor"):
     return Generator(custom_blocks).generate(workspace, source)
+
+
+CAPABILITIES_LINE = re.compile(r"^CAPABILITIES = (\(.*?\))\s*$", re.MULTILINE)
+
+
+def declared_capabilities(code):
+    """What a generated program says it needs, read without executing it.
+
+    Lets the caller refuse a program before a single statement of it runs.
+    Code from before US-008 has no such line and reports nothing, which is
+    honest: we do not know what it needs.
+    """
+    match = CAPABILITIES_LINE.search(str(code or ""))
+    if not match:
+        return ()
+    try:
+        return tuple(ast.literal_eval(match.group(1)))
+    except (ValueError, SyntaxError):
+        return ()
+
+
+def capabilities_of(definition, others=()):
+    """What one custom block needs from the robot, nested blocks included.
+
+    ``others`` are the rest of the saved blocks, so a block built from other
+    blocks inherits what those need rather than reporting only its own layer.
+    """
+    name = definition.get("name")
+    pool = [definition] + [o for o in others if o.get("name") != name]
+    gen = Generator(pool)
+    gen.emit_custom(name)
+    return tuple(sorted(gen._caps))

@@ -83,5 +83,9 @@
       ]
     }
   },
+  "capabilities": [
+    "chest_led",
+    "sound"
+  ],
   "shipped": true
 }

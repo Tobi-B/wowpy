@@ -22,8 +22,8 @@ def test_saving_writes_json_and_python(store):
     code = store.save_program("red light", ws(START))
     assert (store.programs / "red-light.json").exists()
     assert (store.programs / "red-light.py").exists()
-    assert "await mip.set_chest_led(255, 0, 0)" in code
-    assert "await mip.set_chest_led(255, 0, 0)" in (store.programs / "red-light.py").read_text(encoding="utf-8")
+    assert "await robot.set_chest_led(255, 0, 0)" in code
+    assert "await robot.set_chest_led(255, 0, 0)" in (store.programs / "red-light.py").read_text(encoding="utf-8")
 
 
 def test_saved_json_keeps_the_display_name(store):
@@ -89,8 +89,8 @@ def test_saving_a_program_uses_custom_blocks(store):
     use = {"type": "Warn and turn", "id": "u",
            "inputs": {"ANGLE": {"block": {"type": "math_number", "id": "n", "fields": {"NUM": 45}}}}}
     code = store.save_program("warner", ws({"type": "mip_on_start", "id": "s", "inputs": {"BODY": {"block": use}}}))
-    assert "async def warn_and_turn(mip, angle):" in code
-    assert "await warn_and_turn(mip, 45)" in code
+    assert "async def warn_and_turn(robot, angle):" in code
+    assert "await warn_and_turn(robot, 45)" in code
 
 
 def test_shipped_blocks_are_present_in_the_project():
@@ -102,7 +102,7 @@ def test_shipped_blocks_are_present_in_the_project():
 
 PY = {"name": "Suchlauf", "colour": 200, "mode": "python",
       "params": [{"name": "sekunden", "default": 5}],
-      "code": "await mip.drive(12, 8)\nawait mip.stop()"}
+      "code": "await robot.drive(12, 8)\nawait robot.stop()"}
 
 
 def test_save_python_block(store):
@@ -119,13 +119,13 @@ def test_python_block_code_is_validated_before_writing(store):
     assert not (store.blocks / "suchlauf.json").exists()
 
     with pytest.raises(CodeError, match="Zeile 1"):
-        store.save_block({**PY, "code": "await mip.stop("})
+        store.save_block({**PY, "code": "await robot.stop("})
     assert not (store.blocks / "suchlauf.json").exists()
 
 
 def test_converting_keeps_the_workspace_as_provenance(store):
     store.save_block(WARN)                                   # block mode
-    store.save_block({**WARN, "mode": "python", "code": "await mip.stop()"})
+    store.save_block({**WARN, "mode": "python", "code": "await robot.stop()"})
     data = store.load_block("Warn and turn")
     assert data["mode"] == "python"
     assert data["workspace"] == WARN["workspace"]
@@ -135,14 +135,14 @@ def test_create_refuses_an_existing_name(store):
     from wowpy.storage import NameTaken
     store.save_block(PY)
     with pytest.raises(NameTaken):
-        store.save_block({**PY, "code": "await mip.stop()"}, create=True)
-    store.save_block({**PY, "code": "await mip.stop()"})      # editing is fine
-    assert store.load_block("Suchlauf")["code"] == "await mip.stop()"
+        store.save_block({**PY, "code": "await robot.stop()"}, create=True)
+    store.save_block({**PY, "code": "await robot.stop()"})      # editing is fine
+    assert store.load_block("Suchlauf")["code"] == "await robot.stop()"
 
 
 def test_unmanaged_fields_survive_a_round_trip(store):
     store.save_block({**WARN, "shipped": True})
-    store.save_block({**store.load_block("Warn and turn"), "mode": "python", "code": "await mip.stop()"})
+    store.save_block({**store.load_block("Warn and turn"), "mode": "python", "code": "await robot.stop()"})
     back = store.load_block("Warn and turn")
     back.pop("mode"), back.pop("code")
     store.save_block(back)
@@ -153,7 +153,7 @@ def test_block_body_seeds_a_conversion_without_step_calls(store):
     store.save_block(WARN)
     body = store.block_body("Warn and turn")
     assert "_step" not in body
-    assert body == "await mip.set_chest_led(255, 0, 0)"
+    assert body == "await robot.set_chest_led(255, 0, 0)"
 
 
 def test_block_body_of_a_python_block_is_its_code(store):

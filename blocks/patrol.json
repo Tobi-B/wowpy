@@ -67,5 +67,11 @@
       ]
     }
   },
+  "capabilities": [
+    "chest_led",
+    "drive",
+    "drive_timed",
+    "turn"
+  ],
   "shipped": true
 }
