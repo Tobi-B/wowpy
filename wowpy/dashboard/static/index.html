@@ -242,6 +242,7 @@
       for (const key of Object.keys(series)) delete series[key];
       sendChartSelection();
     }
+    if (connected !== was) loadRobotCapabilities();
     if (!connected && was) disconnectedAt = Date.now();
     if (!connected) stopDrive(false);
     document.querySelectorAll("[data-needs-connection]").forEach(b => { b.disabled = !connected || b.dataset.invalid === "1"; b.title = connected ? "" : HINT; });
@@ -270,6 +271,9 @@
   const GAP_FACTOR = 3;          // a hole wider than this * the interval breaks the line
 
   let sensorMeta = [], chartInterval = 1, chartOpen = true;
+  // null means "we do not know what the robot can do": then every lane is
+  // offered, which is what the MiP did before robots could differ (US-009).
+  let robotCaps = null;
   let picked = new Set(["battery", "position"]);
   const series = {};             // key -> [[t, value], ...]
   let disconnectedAt = null;
@@ -283,14 +287,33 @@
     try { localStorage.setItem("mip.chart", JSON.stringify([...picked])); } catch { /* private mode */ }
   }
 
+  function chartable() {
+    // The lanes this robot can actually fill. A simulated robot has no
+    // battery, and a lane that can only ever be empty is worse than absent.
+    if (!robotCaps) return sensorMeta;
+    return sensorMeta.filter(s => !s.capability || robotCaps.has(s.capability));
+  }
+
+  async function loadRobotCapabilities() {
+    try {
+      const info = (await api("/api/capabilities", null, "GET")).robot;
+      robotCaps = info ? new Set(info.capabilities.map(c => c.name || c)) : null;
+    } catch { robotCaps = null; }
+    buildChartBoxes();
+    sendChartSelection();
+    drawChart();
+  }
+
   function sendChartSelection() {
     if (ws?.readyState === 1) {
-      ws.send(JSON.stringify({ type: "chart", sensors: chartOpen ? [...picked] : [] }));
+      const usable = new Set(chartable().map(s => s.key));
+      ws.send(JSON.stringify({ type: "chart",
+                               sensors: chartOpen ? [...picked].filter(k => usable.has(k)) : [] }));
     }
   }
 
   function buildChartBoxes() {
-    $("#chart-boxes").replaceChildren(...sensorMeta.map(sensor => {
+    $("#chart-boxes").replaceChildren(...chartable().map(sensor => {
       const box = el("input", { type: "checkbox", "data-sensor": sensor.key });
       box.checked = picked.has(sensor.key);
       const label = el("label", { class: box.checked ? "on" : "" }, box, sensor.label);
@@ -339,7 +362,7 @@
 
   function drawChart() {
     const canvas = $("#chart");
-    const lanes = sensorMeta.filter(s => picked.has(s.key));
+    const lanes = chartable().filter(s => picked.has(s.key));
     $("#chartempty").classList.toggle("show", chartOpen && lanes.length === 0);
     $("#chartinfo").textContent = lanes.length
       ? `${lanes.length} Spur${lanes.length > 1 ? "en" : ""}, Abtastung ${chartInterval} s` : "";

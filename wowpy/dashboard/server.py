@@ -21,10 +21,19 @@ from ..mip import MiP
 from ..mock import MOCK_ADDRESS, MOCK_NAME, MockClient
 from ..program import Program, ProgramError
 from ..robot import CAPABILITIES, MissingCapability
+try:
+    # The simulated robot ships as the "sim" extra, so the dashboard has to
+    # work without it: no package, no virtual world offered, nothing broken.
+    from wowsim import SimDriver, default_world
+except ImportError:                                  # pragma: no cover
+    SimDriver = default_world = None
 from ..blockcode import CodeError, validate as validate_code, warnings as code_warnings
 from ..storage import NAME_HINT, NameError_, NameTaken, Store
 
 STATIC = Path(__file__).parent / "static"
+
+SIM_ADDRESS = "sim:world"
+SIM_NAME = "Virtuelle Welt"
 
 POLL_INTERVAL = 5.0
 CHART_INTERVAL = 1.0         # faster sampling while the chart is open (US-007)
@@ -59,6 +68,7 @@ class Hub:
     def __init__(self):
         self.mip = None
         self.mock = None
+        self.sim = None              # the simulated robot, when that is what is connected
         self.device = {"name": None, "address": None, "rssi": None}
         self.connection = "disconnected"   # disconnected | connecting | connected
         self.status = {}
@@ -138,8 +148,20 @@ class Hub:
 
     # -- connection ---------------------------------------------------------
 
+    @staticmethod
+    def offline_targets():
+        """The robots that are always there, with no radio involved.
+
+        The editor offers these without scanning, so picking the virtual
+        world never waits on a BLE adapter that may not exist (US-009).
+        """
+        targets = [{"name": MOCK_NAME, "address": MOCK_ADDRESS, "rssi": None}]
+        if SimDriver is not None:
+            targets.append({"name": SIM_NAME, "address": SIM_ADDRESS, "rssi": None})
+        return targets
+
     async def scan(self, timeout=10.0):
-        devices = [{"name": MOCK_NAME, "address": MOCK_ADDRESS, "rssi": None}]
+        devices = self.offline_targets()
         try:
             for name, address, rssi in await MiP.scan(timeout):
                 devices.append({"name": name, "address": address, "rssi": rssi})
@@ -158,10 +180,20 @@ class Hub:
             self.status = {}
             self.last_update = None
             try:
-                if address == MOCK_ADDRESS:
+                if address == SIM_ADDRESS and SimDriver is None:
+                    raise RuntimeError(
+                        "Die virtuelle Welt fehlt - installiere sie mit: pip install -e \".[sim]\"")
+                if address == SIM_ADDRESS:
+                    self.mock = None
+                    mip = SimDriver(default_world(), name=SIM_NAME)
+                    self.sim = mip
+                    mip.on_change = lambda world: self.push_world()
+                elif address == MOCK_ADDRESS:
+                    self.sim = None
                     self.mock = MockClient()
                     mip = MiP(None, client=self.mock)
                 else:
+                    self.sim = None
                     self.mock = None
                     mip = MiP(address)
                 mip.on_notification = self._on_notification
@@ -187,6 +219,7 @@ class Hub:
                 running.cancel()
                 setattr(self, task, None)
         mip, self.mip = self.mip, None
+        self.sim = None
         if mip is not None:
             mip.on_disconnect = None
             try:
@@ -208,8 +241,21 @@ class Hub:
 
     # -- commands -------------------------------------------------------------
 
-    async def send_bytes(self, data, name):
+    def require_commands(self):
+        """The command panel and the raw box speak the MiP's byte protocol.
+
+        A robot that does not declare a command table cannot take them, and
+        saying so is better than writing bytes nobody will read (US-009).
+        """
         mip = self.require()
+        try:
+            mip.require(("commands",))
+        except MissingCapability as e:
+            raise HTTPException(422, str(e))
+        return mip
+
+    async def send_bytes(self, data, name):
+        mip = self.require_commands()
         await mip.send_bytes(data)
         self.log("sent", name, data)
         for op in REFRESH_AFTER.get(data[0], ()):
@@ -217,6 +263,9 @@ class Hub:
 
     async def query(self, opcode, *params):
         mip = self.require()
+        if not hasattr(mip, "request"):
+            return          # a robot without a byte protocol has nothing to ask
+
         name = QUERY_NAMES.get(opcode, f"0x{opcode:02X}")
         self.log("sent", name, bytes([opcode, *params]))
         try:
@@ -227,6 +276,7 @@ class Hub:
             pass
 
     async def run_command(self, name, params):
+        self.require_commands()
         cmd = p.COMMANDS_BY_NAME.get(name)
         if cmd is None:
             raise HTTPException(404, f"unknown command {name!r}")
@@ -248,6 +298,9 @@ class Hub:
 
     async def _poll_loop(self):
         try:
+            if self.sim is not None:
+                await self._sim_poll_loop()
+                return
             await self.refresh(ONCE_OPCODES + POLL_OPCODES)
             while True:
                 await asyncio.sleep(POLL_INTERVAL)
@@ -260,6 +313,40 @@ class Hub:
             pass
         except Exception as e:
             self.log("error", "poll loop", text=str(e))
+
+    async def _sim_poll_loop(self):
+        """The simulated robot is asked for its readings, not for opcodes.
+
+        It has no notifications to feed the status cache, so the cache is
+        filled from what the world says - which is the same shape the panels
+        and the chart already read.
+        """
+        try:
+            while True:
+                await self.refresh_sim()
+                await asyncio.sleep(1.0)
+        except asyncio.CancelledError:
+            pass
+
+    async def refresh_sim(self):
+        sim = self.sim
+        if sim is None:
+            return
+        body = sim.world.robot
+        radar = await sim.read("radar")
+        self.status.update({
+            "position": 1 if body.tipped else 2,        # face down / upright
+            "odometer_cm": int(body.odometer),
+            "radar": next((k for k, v in p.RADAR.items() if v == radar), 1),
+            "chest_led": list(body.chest_led),
+            "head_leds": list(body.head_leds),
+        })
+        self.last_update = datetime.now().isoformat(timespec="milliseconds")
+        self.push_status()
+
+    def push_world(self):
+        if self.sim is not None:
+            self._push({"type": "world", "world": self.sim.world.snapshot()})
 
     # -- the chart's own, faster sampling (US-007) --------------------------
 
@@ -287,6 +374,8 @@ class Hub:
         try:
             while True:
                 await asyncio.sleep(CHART_INTERVAL)
+                if self.sim is not None:
+                    continue      # the simulated robot has its own sampling loop
                 opcodes = self.chart_opcodes()
                 if not opcodes:
                     continue
@@ -400,6 +489,30 @@ async def blocks_page():
     return FileResponse(STATIC / "blocks.html")
 
 
+@app.get("/world")
+async def world_page():
+    """The viewer. It only draws; the world itself lives on the server."""
+    return FileResponse(STATIC / "world.html")
+
+
+@app.get("/api/world")
+async def world_state():
+    """A frame of the world, or nothing when no simulated robot is connected."""
+    if hub.sim is None:
+        return {"world": None, "available": SimDriver is not None}
+    return {"world": hub.sim.world.snapshot(), "available": True}
+
+
+@app.post("/api/world/reset")
+async def world_reset():
+    if hub.sim is None:
+        raise HTTPException(409, "Die virtuelle Welt ist nicht verbunden")
+    hub.sim.world.reset()
+    hub.push_world()
+    await hub.refresh_sim()
+    return {"world": hub.sim.world.snapshot()}
+
+
 @app.get("/api/commands")
 async def commands():
     return {
@@ -435,6 +548,15 @@ async def sensors():
 @app.post("/api/scan")
 async def scan(timeout: float = 10.0):
     return await hub.scan(timeout)
+
+
+@app.get("/api/targets")
+async def targets():
+    """What can be connected right now without scanning, plus the last scan."""
+    known = hub.offline_targets()
+    seen = {d["address"] for d in known}
+    known += [d for d in hub.scan_cache if d["address"] not in seen]
+    return {"targets": known, "connected": hub.device if hub.mip is not None else None}
 
 
 @app.post("/api/connect")

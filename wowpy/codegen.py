@@ -81,6 +81,7 @@ class Generator:
         self._procs = {}            # procedure name -> definition block
         self._var_names = {}        # Blockly variable id -> its name
         self._caps = set()          # capabilities the generated program needs
+        self._block_caps = {}       # custom block name -> what that block needs
 
     def _need(self, block_type):
         """Record the capability ``block_type`` needs, if it needs one."""
@@ -330,6 +331,9 @@ class Generator:
         if definition is None:
             return ""
         self.emit_custom(name)
+        # A block only costs the program a capability once the program calls
+        # it: every defined block is emitted, but most are never used.
+        self._caps.update(self._block_caps.get(name, ()))
         args = ["robot"] + [self._input_value(block.get("inputs", {}), p["name"].upper())
                           for p in definition.get("params", [])]
         return f"await _step({block.get('id', '')!r})\nawait {self._function_name('custom', name)}({', '.join(args)})"
@@ -344,14 +348,24 @@ class Generator:
             return
         self._emitting.add(name)
         params = ["robot"] + [func_name(p["name"]) for p in definition.get("params", [])]
-        if definition.get("mode") == "python":
-            body = normalise_code(definition.get("code"))
-            # A hand-written body has no blocks to read the capabilities off,
-            # so take what the block recorded when it was saved, and fall back
-            # to reading the code itself.
-            self._caps.update(definition.get("capabilities") or capabilities_in_code(body))
-        else:
-            body = self.statements(self._first_block(definition.get("workspace", {})))
+        # Count this block's capabilities into its own bucket rather than into
+        # the program's: the generator emits every defined block, used or not
+        # (US-005), and an unused block must not make the program ask for a
+        # capability it never exercises. _custom_call folds in the bucket.
+        outer, self._caps = self._caps, set()
+        try:
+            if definition.get("mode") == "python":
+                body = normalise_code(definition.get("code"))
+                # A hand-written body has no blocks to read the capabilities
+                # off, so take what the block recorded when it was saved, and
+                # fall back to reading the code itself.
+                self._caps.update(definition.get("capabilities")
+                                  or capabilities_in_code(body))
+            else:
+                body = self.statements(self._first_block(definition.get("workspace", {})))
+            self._block_caps[name] = set(self._caps)
+        finally:
+            self._caps = outer
         self._emitted.append(f"async def {fn}({', '.join(params)}):\n{_indent(body)}")
         self._emitting.discard(name)
 
@@ -434,4 +448,4 @@ def capabilities_of(definition, others=()):
     pool = [definition] + [o for o in others if o.get("name") != name]
     gen = Generator(pool)
     gen.emit_custom(name)
-    return tuple(sorted(gen._caps))
+    return tuple(sorted(gen._block_caps.get(name, ())))

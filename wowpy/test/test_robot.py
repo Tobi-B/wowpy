@@ -150,6 +150,49 @@ def test_code_from_before_this_story_declares_nothing():
     assert codegen.declared_capabilities("async def main(mip):\n    pass\n") == ()
 
 
+# -- a block the program never calls costs it nothing ----------------------
+
+def _two_blocks():
+    """One block that needs sound, one that needs only the chest LED."""
+    return [
+        {"name": "Siren", "params": [],
+         "workspace": {"blocks": {"blocks": [blk("mip_play_sound", "s1", {"INDEX": 3})]}}},
+        {"name": "Blink", "params": [],
+         "workspace": {"blocks": {"blocks": [blk("mip_chest_led", "c1", {"COLOUR": "#ff0000"})]}}},
+    ]
+
+
+def test_an_unused_custom_block_does_not_add_its_capability():
+    """Every defined block is emitted (US-005); only a called one is required.
+
+    Otherwise a robot without sound would refuse every program in a workspace
+    that merely *has* a sound block saved.
+    """
+    code = codegen.generate(ws(start(blk("Blink", "u1"))), _two_blocks())
+    assert "async def siren(" in code          # still emitted, callable by name
+    assert codegen.declared_capabilities(code) == ("chest_led",)
+
+
+def test_a_called_custom_block_does_add_its_capability():
+    code = codegen.generate(ws(start(blk("Siren", "u1"))), _two_blocks())
+    assert codegen.declared_capabilities(code) == ("sound",)
+
+
+def test_capabilities_reach_through_a_block_that_calls_a_block():
+    siren, blink = _two_blocks()
+    nesting = {"name": "Both", "params": [],
+               "workspace": {"blocks": {"blocks": [
+                   blk("Siren", "n1", next_=blk("Blink", "n2"))]}}}
+    code = codegen.generate(ws(start(blk("Both", "u1"))), [siren, blink, nesting])
+    assert codegen.declared_capabilities(code) == ("chest_led", "sound")
+
+
+def test_one_block_reports_only_what_it_needs_itself():
+    siren, blink = _two_blocks()
+    assert codegen.capabilities_of(blink, [siren]) == ("chest_led",)
+    assert codegen.capabilities_of(siren, [blink]) == ("sound",)
+
+
 # -- the old robot name keeps working --------------------------------------
 
 def test_a_body_written_against_mip_still_runs():

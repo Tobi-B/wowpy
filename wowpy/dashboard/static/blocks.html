@@ -87,6 +87,9 @@
   <button id="open">Open</button>
   <button id="save">Save</button>
   <button id="makeblock" disabled title="Select a stack of blocks first">Make a block from selection</button>
+  <span style="width:1px;height:20px;background:var(--line)"></span>
+  <select id="target" title="Worauf das Programm laufen soll"></select>
+  <button id="connecttarget">Verbinden</button>
   <a href="/">← Dashboard</a>
   <span id="statusline"></span>
 </header>
@@ -203,6 +206,7 @@
   // null means "no robot connected": then nothing is marked unavailable,
   // because not knowing is not the same as knowing it cannot.
   let robotCaps = null, robotName = "Der Roboter", capLabels = {};
+  let currentAddress = null;      // what the editor is pointed at right now
   let programName = null, highlighted = null, customBlocks = [], loading = false;
 
   // ------------------------------------------------------------ block defs
@@ -400,6 +404,32 @@
     for (const b of workspace.getAllBlocks(false)) b.setWarningText(null);
   }
 
+  // --------------------------------------------------------- the run target
+  // A program needs something to run on. The editor offers the same targets
+  // the dashboard does - the real robot, the mock, and the virtual world -
+  // so choosing one never means leaving the editor (US-009).
+  async function loadTargets() {
+    let data;
+    try { data = await api("/api/targets", null, "GET"); } catch { return; }
+    const select = $("#target");
+    const chosen = select.value;
+    select.replaceChildren(...data.targets.map(t => {
+      const o = el("option", { value: t.address }, t.name);
+      return o;
+    }));
+    const live = data.connected?.address;
+    select.value = live || chosen || select.options[0]?.value || "";
+    updateTargetButton();
+  }
+
+  function updateTargetButton() {
+    const button = $("#connecttarget");
+    const select = $("#target");
+    const here = connected && currentAddress === select.value;
+    button.textContent = here ? "Verbunden" : "Verbinden";
+    button.disabled = here;
+  }
+
   // ---------------------------------------------------------------- state
   function setRunState(state, block, error) {
     const s = $("#runstate");
@@ -415,9 +445,11 @@
   }
 
   function setConnection(c) {
+    currentAddress = c.state === "connected" ? c.address : null;
     const was = connected;
     connected = c.state === "connected";
-    if (connected !== was) loadCapabilities();
+    if (connected !== was) { loadCapabilities(); loadTargets(); }
+    updateTargetButton();
     $("#run").disabled = !connected || $("#runstate").className === "running";
     $("#run").title = connected ? "" : "Connect to a MiP first";
     renderStatus();
@@ -470,6 +502,21 @@
     catch (e) { addLog({ ts: new Date().toISOString(), dir: "error", name: "run", text: e.message }); }
   };
   $("#stop").onclick = () => api("/api/program/stop").catch(() => {});
+
+  $("#target").onchange = updateTargetButton;
+  $("#connecttarget").onclick = async () => {
+    const select = $("#target");
+    const button = $("#connecttarget");
+    button.disabled = true;
+    button.textContent = "Verbinde…";
+    try {
+      await api("/api/connect", { address: select.value,
+                                  name: select.selectedOptions[0]?.textContent });
+    } catch (e) {
+      addLog({ ts: new Date().toISOString(), dir: "error", name: "connect", text: e.message });
+    }
+    updateTargetButton();
+  };
 
   document.querySelectorAll(".tabs button").forEach(b => b.onclick = () => {
     document.querySelectorAll(".tabs button").forEach(x => x.classList.toggle("active", x === b));
@@ -843,6 +890,7 @@ salt: 0,
       scheduleCode(); refreshMakeButton();
     });
     scheduleCode();
+    loadTargets();
     openWs();
   })();
 })();

@@ -35,14 +35,24 @@ class ProgramError(Exception):
 class Sensors:
     """Async accessors for the values the robot last reported.
 
-    Values come from the runtime's status cache (fed by every notification);
-    a value that was never reported is queried once from the robot.
+    Two ways round, because robots differ. A robot that answers for itself
+    (``robot.read(name)``, as the simulated one does, US-009) is simply asked.
+    A robot that speaks a byte protocol is served from the runtime's status
+    cache, fed by every notification, and a value that was never reported is
+    queried once by opcode. Which of the two is in play is the robot's
+    business, not the program's.
     """
 
     def __init__(self, program):
         self._p = program
 
+    def _reader(self):
+        return getattr(self._p.robot, "read", None)
+
     async def _get(self, key, opcode):
+        read = self._reader()
+        if read is not None:
+            return await read(key)
         if key not in self._p.status:
             try:
                 await self._p.robot.request(opcode, timeout=1.5)
@@ -55,18 +65,26 @@ class Sensors:
 
     async def position(self):
         code = await self._get("position", p.CMD_GET_STATUS)
+        if isinstance(code, str):          # a robot that names it itself
+            return code
         return p.POSITIONS.get(code, "unknown") if code is not None else "unknown"
 
     async def odometer(self):
         return await self._get("odometer_cm", p.CMD_GET_ODOMETER)
 
     async def radar(self):
+        if self._reader() is not None:
+            return await self._get("radar", None)
         return p.RADAR.get(self._p.status.get("radar"), "no object")
 
     async def gesture(self):
+        if self._reader() is not None:
+            return await self._get("gesture", None) or "none"
         return p.GESTURES.get(self._p.status.get("gesture"), "none")
 
     async def claps(self):
+        if self._reader() is not None:
+            return await self._get("claps", None) or 0
         return self._p.status.get("claps", 0)
 
 
