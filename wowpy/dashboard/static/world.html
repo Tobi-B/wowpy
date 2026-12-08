@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Virtuelle Welt</title>
+<style>
+  :root {
+    --bg: #14171c; --panel: #1e2229; --line: #2b313a;
+    --text: #e6e9ee; --muted: #9aa4b2; --accent: #00d5c8;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 14px/1.5 system-ui, -apple-system, Segoe UI, sans-serif;
+    display: flex; flex-direction: column; height: 100vh;
+  }
+  header {
+    display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
+    padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--line);
+  }
+  h1 { font-size: 15px; margin: 0; font-weight: 600; }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  button {
+    background: #2b313a; color: var(--text); border: 1px solid var(--line);
+    border-radius: 6px; padding: 5px 12px; cursor: pointer; font: inherit;
+  }
+  button:hover { background: #353c47; }
+  .readings { display: flex; gap: 18px; margin-left: auto; flex-wrap: wrap; }
+  .reading { display: flex; gap: 6px; align-items: baseline; }
+  .reading .k { color: var(--muted); font-size: 12px; text-transform: uppercase;
+                letter-spacing: .04em; }
+  .reading .v { font-weight: 600; font-variant-numeric: tabular-nums; }
+  #scene { flex: 1; min-height: 0; position: relative; }
+  #scene canvas { display: block; }
+  #empty {
+    position: absolute; inset: 0; display: grid; place-items: center;
+    text-align: center; padding: 24px; color: var(--muted);
+  }
+  #empty code { color: var(--text); background: #11141a; padding: 2px 6px; border-radius: 4px; }
+  @media (max-width: 640px) { .readings { margin-left: 0; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Virtuelle Welt</h1>
+  <a href="/">← Dashboard</a>
+  <a href="/blocks">Editor</a>
+  <button id="reset">Zurücksetzen</button>
+  <div class="readings">
+    <div class="reading"><span class="k">Lage</span><span class="v" id="r-pos">–</span></div>
+    <div class="reading"><span class="k">Strecke</span><span class="v" id="r-odo">–</span></div>
+    <div class="reading"><span class="k">Abstand</span><span class="v" id="r-radar">–</span></div>
+    <div class="reading"><span class="k">Stöße</span><span class="v" id="r-bumps">–</span></div>
+  </div>
+</header>
+<div id="scene"><div id="empty">
+  Kein virtueller Roboter verbunden.<br>
+  Wähle im <a href="/">Dashboard</a> <code>Virtuelle Welt</code> und verbinde.
+</div></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/0.160.0/three.min.js"></script>
+<script>
+(() => {
+  "use strict";
+  const $ = sel => document.querySelector(sel);
+  const host = $("#scene");
+
+  // The world is authoritative on the server; this file only draws what it
+  // is told. Nothing here decides where the robot is.
+  let renderer = null, scene = null, camera = null;
+  let robotGroup = null, chest = null, obstacleGroup = null, floor = null;
+  let drawn = null;        // the world name currently built, to avoid rebuilding
+
+  function setup() {
+    scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x14171c);
+    camera = new THREE.PerspectiveCamera(50, 1, 1, 2000);
+    renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+    host.appendChild(renderer.domElement);
+
+    scene.add(new THREE.AmbientLight(0xffffff, 0.55));
+    const sun = new THREE.DirectionalLight(0xffffff, 0.85);
+    sun.position.set(80, 160, 60);
+    scene.add(sun);
+
+    obstacleGroup = new THREE.Group();
+    scene.add(obstacleGroup);
+    resize();
+    addEventListener("resize", resize);
+  }
+
+  function resize() {
+    if (!renderer) return;
+    const w = host.clientWidth, h = host.clientHeight;
+    renderer.setSize(w, h, false);
+    camera.aspect = w / Math.max(1, h);
+    camera.updateProjectionMatrix();
+  }
+
+  function buildWorld(world) {
+    const [sx, sy] = world.size;
+    if (floor) scene.remove(floor);
+    floor = new THREE.Mesh(
+      new THREE.BoxGeometry(sx, 2, sy),
+      new THREE.MeshLambertMaterial({ color: 0x232833 }));
+    floor.position.y = -1;
+    scene.add(floor);
+
+    const grid = new THREE.GridHelper(Math.max(sx, sy), Math.round(Math.max(sx, sy) / 20),
+                                      0x39414e, 0x2b313a);
+    grid.position.y = 0.05;
+    floor.add(grid);
+    grid.position.y = 0.2;
+
+    obstacleGroup.clear();
+    for (const box of world.obstacles) {
+      const mesh = new THREE.Mesh(
+        new THREE.BoxGeometry(box.width, box.height, box.depth),
+        new THREE.MeshLambertMaterial({ color: new THREE.Color(box.colour) }));
+      mesh.position.set(box.x, box.height / 2, -box.y);
+      obstacleGroup.add(mesh);
+    }
+
+    if (!robotGroup) {
+      robotGroup = new THREE.Group();
+      const body = new THREE.Mesh(
+        new THREE.CapsuleGeometry(7, 12, 4, 12),
+        new THREE.MeshLambertMaterial({ color: 0xdfe4ec }));
+      body.position.y = 13;
+      robotGroup.add(body);
+      for (const side of [-1, 1]) {
+        const wheel = new THREE.Mesh(
+          new THREE.CylinderGeometry(7, 7, 3, 18),
+          new THREE.MeshLambertMaterial({ color: 0x2b313a }));
+        wheel.rotation.z = Math.PI / 2;
+        wheel.position.set(side * 8, 7, 0);
+        robotGroup.add(wheel);
+      }
+      chest = new THREE.Mesh(
+        new THREE.SphereGeometry(3.2, 16, 12),
+        new THREE.MeshBasicMaterial({ color: 0x00ff00 }));
+      chest.position.set(0, 13, 7);
+      robotGroup.add(chest);
+      // which way is forward
+      const nose = new THREE.Mesh(
+        new THREE.ConeGeometry(2.2, 6, 10),
+        new THREE.MeshLambertMaterial({ color: 0x00d5c8 }));
+      nose.rotation.x = Math.PI / 2;
+      nose.position.set(0, 22, 6);
+      robotGroup.add(nose);
+      scene.add(robotGroup);
+    }
+
+    const reach = Math.max(sx, sy);
+    camera.position.set(0, reach * 0.85, reach * 0.95);
+    camera.lookAt(0, 0, 0);
+    drawn = world.name + ":" + world.obstacles.length;
+  }
+
+  function draw(world) {
+    if (!renderer) setup();
+    $("#empty").style.display = "none";
+    if (drawn !== world.name + ":" + world.obstacles.length) buildWorld(world);
+
+    const r = world.robot;
+    // The world's y axis points away from the camera, so it maps to -z.
+    robotGroup.position.set(r.x, 0, -r.y);
+    robotGroup.rotation.y = -r.heading * Math.PI / 180;
+    robotGroup.rotation.z = r.tipped ? Math.PI / 2.2 : 0;
+    chest.material.color.setRGB(r.chest_led[0] / 255, r.chest_led[1] / 255, r.chest_led[2] / 255);
+
+    $("#r-pos").textContent = r.tipped ? "umgefallen" : "aufrecht";
+    $("#r-odo").textContent = r.odometer.toFixed(0) + " cm";
+    $("#r-radar").textContent =
+      world.clearance < 10 ? "< 10 cm" : world.clearance <= 30 ? "10–30 cm" : "frei";
+    $("#r-bumps").textContent = r.bumps;
+
+    renderer.render(scene, camera);
+  }
+
+  function showEmpty() {
+    $("#empty").style.display = "grid";
+    if (renderer) renderer.render(scene, camera);
+  }
+
+  // ------------------------------------------------------------- the feed
+  async function load() {
+    try {
+      const data = await fetch("/api/world").then(r => r.json());
+      if (data.world) draw(data.world); else showEmpty();
+    } catch (e) { showEmpty(); }
+  }
+
+  function connect() {
+    const ws = new WebSocket(`ws://${location.host}/ws`);
+    ws.onmessage = ev => {
+      const m = JSON.parse(ev.data);
+      if (m.type === "world" && m.world) draw(m.world);
+      else if (m.type === "connection" && m.state !== "connected") showEmpty();
+      else if (m.type === "connection") load();
+    };
+    // The world keeps running without a viewer; reconnecting just resumes
+    // watching it, it does not restart anything.
+    ws.onclose = () => setTimeout(connect, 1200);
+  }
+
+  $("#reset").addEventListener("click", async () => {
+    try {
+      const data = await fetch("/api/world/reset", { method: "POST" }).then(r => r.json());
+      if (data.world) draw(data.world);
+    } catch (e) { /* nothing connected */ }
+  });
+
+  load();
+  connect();
+})();
+</script>
+</body>
+</html>
